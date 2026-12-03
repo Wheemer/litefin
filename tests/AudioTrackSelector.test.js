@@ -301,6 +301,27 @@ test('doesAudioTrackRequireDirectStream: Multi-audio AC3 tracks do NOT require r
     assert.strictEqual(requiresRemux, false, 'Standard AC3 tracks switch natively via HTML5 audioTracks without remuxing');
 });
 
+test('webOS MKV can negotiate Direct Play for selected E-AC-3 5.1 with an E-AC-3 7.1 default', () => {
+    const { doesAudioTrackRequireDirectStream } = setup({ allowedAudioChannels: 6 }, { maxAudioChannels: 6 });
+    const mediaSource = {
+        Container: 'mkv',
+        DefaultAudioStreamIndex: 2,
+        MediaStreams: [
+            { Index: 1, Type: 'Audio', Codec: 'eac3', Channels: 8, IsDefault: true },
+            { Index: 2, Type: 'Audio', Codec: 'eac3', Channels: 6 }
+        ]
+    };
+
+    assert.equal(doesAudioTrackRequireDirectStream(mediaSource, 2, 'webos'), false);
+    assert.equal(doesAudioTrackRequireDirectStream(mediaSource, 1, 'webos'), true);
+    assert.equal(doesAudioTrackRequireDirectStream(mediaSource, 2, 'html5'), true);
+    for (const Codec of ['dts', 'truehd']) {
+        mediaSource.MediaStreams[0].Codec = Codec;
+        assert.equal(doesAudioTrackRequireDirectStream(mediaSource, 2, 'webos'), false);
+        assert.equal(doesAudioTrackRequireDirectStream(mediaSource, 2, 'html5'), true);
+    }
+});
+
 test('doesAudioTrackRequireDirectStream: Tizen AVPlay does NOT require remux (hardware demuxing)', () => {
     const { doesAudioTrackRequireDirectStream } = setup({
         enableDts: 'enable'
@@ -352,6 +373,23 @@ test('isAudioTrackNativelyPlayable respects allowedAudioChannels setting', () =>
     // 6 channels (5.1) and 2 channels (stereo) are within limits and natively playable
     assert.strictEqual(isAudioTrackNativelyPlayable({ Codec: 'eac3', Channels: 6 }), true);
     assert.strictEqual(isAudioTrackNativelyPlayable({ Codec: 'aac', Channels: 2 }), true);
+});
+
+test('webOS Auto allows E-AC-3 7.1 and native selection of an alternate 5.1 track', () => {
+    const webOS = { isWebOS: true };
+    const caps = { maxAudioChannels: 6 };
+    const auto = setup({ allowedAudioChannels: -1 }, caps, {}, webOS);
+    const limited = setup({ allowedAudioChannels: 6 }, caps, {}, webOS);
+    const defaultTrack = { Index: 1, Type: 'Audio', Codec: 'eac3', Channels: 8, IsDefault: true };
+    const selectedTrack = { Index: 2, Type: 'Audio', Codec: 'eac3', Channels: 6 };
+    const source = { Container: 'mkv', MediaStreams: [defaultTrack, selectedTrack] };
+
+    assert.equal(auto.isAudioTrackNativelyPlayable(defaultTrack, source, 'webos'), true);
+    assert.equal(auto.isAudioTrackNativelyPlayable(defaultTrack, source), true);
+    assert.equal(auto.isAudioTrackNativelyPlayable(defaultTrack, source, 'html5'), false);
+    assert.equal(auto.isAudioTrackNativelyPlayable({ Codec: 'aac', Channels: 8 }, source, 'webos'), false);
+    assert.equal(auto.doesAudioTrackRequireDirectStream(source, 2, 'webos'), false);
+    assert.equal(limited.isAudioTrackNativelyPlayable(defaultTrack, source, 'webos'), false);
 });
 
 test('resolveBestAudioStream selects 5.1 track when default track is 7.1 and max channels is 5.1', () => {
@@ -715,10 +753,10 @@ test('doesAudioTrackRequireDirectStream: Single TrueHD track requires DirectStre
     assert.strictEqual(requiresRemux, true, 'Single TrueHD track must require DirectStream remux on WebOS');
 });
 
-test('doesAudioTrackRequireDirectStream: TrueHD default track requires DirectStream remux even if secondary track is AC3', () => {
-    // If the physical default track in the container file is TrueHD (unsupported on WebOS),
-    // progressive DirectPlay will cause WebOS hardware demuxer to choke on opening the file.
-    // Both TrueHD and AC3 track requests must return true to force DirectStream.
+test('doesAudioTrackRequireDirectStream: AC3 track DirectPlays on webOS even when container default is unplayable TrueHD', () => {
+    // On webOS, the hardware demuxer drops unplayable TrueHD tracks from video.audioTracks
+    // and allows native selection of a compatible AC3 track without forcing a remux.
+    // Non-webOS HTML5 backends still require DirectStream when the default is unplayable.
     const { doesAudioTrackRequireDirectStream } = setup({
         enableTrueHd: 'disable'
     }, {
@@ -727,6 +765,8 @@ test('doesAudioTrackRequireDirectStream: TrueHD default track requires DirectStr
 
     const mediaSource = {
         Id: 'truehd-default-with-ac3-source',
+        Container: 'mkv',
+        DefaultAudioStreamIndex: 2,
         MediaStreams: [
             { Index: 1, Type: 'Audio', Codec: 'truehd', Channels: 8, Language: 'eng', IsDefault: true },
             { Index: 2, Type: 'Audio', Codec: 'ac3', Channels: 6, Language: 'eng', IsDefault: false }
@@ -737,9 +777,13 @@ test('doesAudioTrackRequireDirectStream: TrueHD default track requires DirectStr
     const requiresRemuxForTrueHd = doesAudioTrackRequireDirectStream(mediaSource, 1, 'webos');
     assert.strictEqual(requiresRemuxForTrueHd, true, 'TrueHD track must require DirectStream remux');
 
-    // Selecting AC3 track (Index 2) also requires remux because container default is unplayable TrueHD
-    const requiresRemuxForAc3 = doesAudioTrackRequireDirectStream(mediaSource, 2, 'webos');
-    assert.strictEqual(requiresRemuxForAc3, true, 'AC3 track must require remux when container default track is unplayable TrueHD');
+    // Selecting AC3 track (Index 2) on webOS DirectPlays cleanly despite unplayable TrueHD default
+    const requiresRemuxForAc3WebOS = doesAudioTrackRequireDirectStream(mediaSource, 2, 'webos');
+    assert.strictEqual(requiresRemuxForAc3WebOS, false, 'AC3 track must DirectPlay on webOS when container default is unplayable TrueHD');
+
+    // Non-webOS HTML5 still remuxes past an unplayable container default
+    const requiresRemuxForAc3Html5 = doesAudioTrackRequireDirectStream(mediaSource, 2, 'html5');
+    assert.strictEqual(requiresRemuxForAc3Html5, true, 'AC3 track must still remux on non-webOS html5 when container default is unplayable TrueHD');
 });
 
 test('doesAudioTrackRequireDirectStream: TrueHD track requires DirectStream on Tizen when TrueHD is unsupported', () => {

@@ -417,10 +417,46 @@ class LibraryPage extends Page {
             const grid = this.$('#library-grid');
             if (!grid || !grid.classList.contains('mode-dynamic')) return;
             if (!this.state.items || this.state.items.length === 0) return;
+
             const expected = this._resolveDynamicGridColumns(this.state.viewMode);
             const current = parseInt(grid.style.getPropertyValue('--grid-columns'), 10);
             if (!isNaN(current) && expected && expected !== current) {
                 this._renderGrid(this.state.items);
+                return;
+            }
+
+            // When the window resizes without changing column count (e.g. desktop
+            // window drag), dynamic cards scale proportionally via CSS while
+            // virtual-grid-row top offsets still use the cached rowHeight.
+            // Re-measure and reposition rows so scaled cards never overlap.
+            if (grid.classList.contains('virtual-active')) {
+                if (this._resizeRelayoutTimer) {
+                    clearTimeout(this._resizeRelayoutTimer);
+                }
+                this._resizeRelayoutTimer = setTimeout(() => {
+                    this._resizeRelayoutTimer = null;
+                    if (this._isDestroyed) return;
+                    const activeGrid = this.$('#library-grid');
+                    if (!activeGrid || !activeGrid.classList.contains('virtual-active')) return;
+
+                    const prevHeight = this.state.gridCardRowHeight;
+                    this.state.gridCardRowHeight = null;
+                    const cols = this.state._gridColumns || current || 5;
+                    const newHeight = this._measureGridRowHeight(activeGrid, cols);
+                    if (!newHeight || newHeight === prevHeight) return;
+
+                    const rowNodes = activeGrid.querySelectorAll('.virtual-grid-row');
+                    for (let i = 0; i < rowNodes.length; i++) {
+                        const rowEl = rowNodes[i];
+                        const rowIdx = parseInt(rowEl.dataset.rowIndex, 10);
+                        if (!isNaN(rowIdx)) {
+                            rowEl.style.top = `${rowIdx * newHeight}px`;
+                        }
+                    }
+
+                    const totalRows = Math.ceil(this.state.items.length / cols);
+                    activeGrid.style.height = `${totalRows * newHeight}px`;
+                }, 60);
             }
         } catch (e) {
             log.warn('Grid rotation re-render failed:', e);
@@ -1264,7 +1300,8 @@ class LibraryPage extends Page {
                 }
             };
 
-            content.addEventListener('mousedown', handleActivate);
+            // Activate on click only so drag-scrolling and long-press hold gestures
+            // on media cards can resolve before navigation fires.
             content.addEventListener('click', handleActivate);
         }
     }
@@ -1442,6 +1479,10 @@ class LibraryPage extends Page {
         if (this._boundViewportColumnsChanged) {
             window.removeEventListener('resize', this._boundViewportColumnsChanged);
             this._boundViewportColumnsChanged = null;
+        }
+        if (this._resizeRelayoutTimer) {
+            clearTimeout(this._resizeRelayoutTimer);
+            this._resizeRelayoutTimer = null;
         }
         // Clear focus restoration safety fallback timer (upstream)
         if (this._focusRestoreSafetyTimeout) {
@@ -3272,6 +3313,7 @@ class LibraryPage extends Page {
             const effectiveColumns = this._resolveDynamicGridColumns(effectiveMode);
 
             grid.style.setProperty('--grid-columns', effectiveColumns);
+            grid.dataset.gridColumns = effectiveColumns;
 
             // Compute card width minus margins to feed ImageService parameters
             const containerWidth = grid.clientWidth || 1720;
@@ -3281,6 +3323,7 @@ class LibraryPage extends Page {
         } else {
             grid.classList.remove('mode-dynamic');
             grid.style.removeProperty('--grid-columns');
+            delete grid.dataset.gridColumns;
         }
 
         if (!items || items.length === 0) {
@@ -3532,6 +3575,11 @@ class LibraryPage extends Page {
             }
         }
         grid.innerHTML = rowsHtml;
+
+        // Ultra-Legacy engines lack native CSS variables (--grid-columns) and may
+        // drop unprefixed calc() on dynamic cards. Stamp explicit pixel widths
+        // before measuring rowHeight so initial layout and pooling agree.
+        this._applyUltraLegacyCardWidths(grid.querySelectorAll('.media-card'));
 
         // Eagerly measure row step geometry while initial DOM elements are fresh
         const rowHeight = this._measureGridRowHeight(grid, columns) || (isListView ? 132 : 380);
@@ -4006,8 +4054,38 @@ class LibraryPage extends Page {
      * @param {boolean} [eagerLoad=false] - If true, immediately triggers image fetch
      * =========================================================================
      */
+    /**
+     * Stamps explicit pixel widths on dynamic-mode cards for ultra-legacy
+     * runtimes that lack native CSS custom properties (--grid-columns) or
+     * reliable calc() support. No-op on modern/legacy tiers.
+     * @param {NodeList|HTMLElement[]} cards
+     * @private
+     */
+    _applyUltraLegacyCardWidths(cards) {
+        if (!cards || !cards.length) return;
+        const tier = document.documentElement.getAttribute('data-layout-tier');
+        const hasNativeCssVars =
+            typeof window !== 'undefined' &&
+            window.CSS &&
+            typeof window.CSS.supports === 'function' &&
+            window.CSS.supports('(--a: 0)');
+        if (tier !== 'ultra-legacy' && hasNativeCssVars) return;
+        if (this.state.gridMode !== 'dynamic' || this.state.viewMode === 'list') return;
+
+        const cardWidth = this.state._gridRenderContext?.cardWidth;
+        if (!cardWidth || cardWidth <= 0) return;
+
+        for (let i = 0; i < cards.length; i++) {
+            // Use 'important' to override .library-grid.mode-dynamic .media-card's !important calc() width
+            cards[i].style.setProperty('width', `${cardWidth}px`, 'important');
+            cards[i].style.setProperty('margin-right', '20px', 'important');
+        }
+    }
+
     _hookGridCards(newCards, eagerLoad = false) {
         if (!newCards || !newCards.length) return;
+
+        this._applyUltraLegacyCardWidths(newCards);
 
         // Skip lazy loading when in direct/paginated mode (< 60 items)
         const skipLazy = !this.state.isInfinite && this.state.limit < 60;
@@ -4354,6 +4432,15 @@ class LibraryPage extends Page {
         const isSkipLazy = !this.state.isInfinite && this.state.limit < 60;
         const POOL_ROWS = isSkipLazy ? totalRows : isListView ? 22 : 14;
 
+        /*
+         * Ensure rows currently entering or visible at the bottom of the viewport
+         * are loaded immediately on legacy engines (e.g. Tizen 3/4) where
+         * IntersectionObserver is absent or unreliable inside overflow containers.
+         */
+        if (!isSkipLazy) {
+            this._loadVisibleGridRows(grid, currentRow, totalRows);
+        }
+
         // If total rows fit entirely within the pool (or skip lazy mode is active),
         // all cards exist in the DOM and no row recycling is needed.
         if (isSkipLazy || totalRows <= POOL_ROWS) {
@@ -4407,6 +4494,8 @@ class LibraryPage extends Page {
             this.state.gridWindowEnd = Math.min(items.length, (this._currentEndRow + 1) * columns);
 
             this._hookGridCards(grid.querySelectorAll('.media-card'), false);
+            // Guarantee immediate image loading for the visible rows at the jump target
+            this._loadVisibleGridRows(grid, currentRow, totalRows);
             // Restore focus/navigation state immediately across the re-indexed grid
             focusManager.invalidateCache('library-grid');
             // Schedule speculative lookahead image pre-warm after the navigation frame settles
@@ -4492,6 +4581,29 @@ class LibraryPage extends Page {
             focusManager.invalidateCache('library-grid');
             // Schedule speculative lookahead image pre-warming after the navigation frame
             this._schedulePreWarm(endRow + 1, 1);
+        }
+    }
+
+    /**
+     * Loads any unloaded images in the active viewport window [currentRow .. currentRow + 3].
+     * Ensures rows entering from below load reliably on legacy TV engines where
+     * IntersectionObserver cannot track overflow-scrolled virtual tracks.
+     *
+     * @param {HTMLElement} grid - The #library-grid container
+     * @param {number} currentRow - Active 0-based row index
+     * @param {number} totalRows - Total rows in the current item list
+     * @private
+     */
+    _loadVisibleGridRows(grid, currentRow, totalRows) {
+        const visibleBottomRow = Math.min(totalRows - 1, currentRow + 3);
+        for (let r = Math.max(0, currentRow); r <= visibleBottomRow; r++) {
+            const rowEl = grid.querySelector(`.virtual-grid-row[data-row-index="${r}"]`);
+            if (!rowEl || rowEl.dataset.skeleton === 'true') continue;
+
+            const imgs = rowEl.querySelectorAll('img[data-src]');
+            for (let j = 0; j < imgs.length; j++) {
+                lazyLoader.forceLoad(imgs[j]);
+            }
         }
     }
 

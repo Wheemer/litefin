@@ -487,7 +487,7 @@ export default class OSDController extends Component {
         this._stopUpdates();
         if (this._updateTimer) clearInterval(this._updateTimer);
         if (this._autoHideTimer) clearTimeout(this._autoHideTimer);
-        document.body.classList.remove('hdr-darker-white');
+        document.body.classList.remove('hdr-darker-white', 'dovi-darker-white');
         import('../../core/EventBus.js').then(({ eventBus }) => {
             eventBus.off('playqueue:updated', this._boundHandleQueueUpdate);
             if (this._boundSyncPlayButtonState) {
@@ -1642,15 +1642,22 @@ export default class OSDController extends Component {
         if (!this._osdEl) return;
 
         const isHdr = this._player?.isCurrentMediaHDR?.() || false;
+        const isDovi = isHdr && (this._player?.isCurrentMediaDolbyVision?.() || false);
         const darkerWhiteEnabled = PlayerSettings.get('osdHdrDarkerWhite') ?? true;
 
         if (isHdr && darkerWhiteEnabled) {
             this._osdEl.classList.add('hdr-darker-white');
             document.body.classList.add('hdr-darker-white');
-            log.info('OSD HDR Darker White theme active');
+
+            // Dolby Vision UI compositors render SDR overlays brighter than HDR10;
+            // toggle the companion class so CSS lowers the dimmed grey further.
+            this._osdEl.classList.toggle('dovi-darker-white', isDovi);
+            document.body.classList.toggle('dovi-darker-white', isDovi);
+
+            log.info(isDovi ? 'OSD Dolby Vision Darker White theme active' : 'OSD HDR Darker White theme active');
         } else {
-            this._osdEl.classList.remove('hdr-darker-white');
-            document.body.classList.remove('hdr-darker-white');
+            this._osdEl.classList.remove('hdr-darker-white', 'dovi-darker-white');
+            document.body.classList.remove('hdr-darker-white', 'dovi-darker-white');
             log.info('OSD HDR Darker White theme inactive');
         }
     }
@@ -5011,6 +5018,9 @@ export default class OSDController extends Component {
         if (e.secondarySubtitleStreamIndex !== undefined) {
             this._currentSecondarySubtitleIndex = e.secondarySubtitleStreamIndex;
         }
+
+        // Re-evaluate HDR/Dolby Vision OSD theme whenever active media streams change
+        this.updateHdrTheme();
     }
 
     _resetSeekHold(released = true) {
@@ -5648,14 +5658,16 @@ export default class OSDController extends Component {
 
             // Populate the next item from the queue
             const nextItem = playQueue.peekNext();
-            if (nextItem) {
+            // Do not prompt already-watched episodes in Up Next unless rewatching is enabled
+            const allowRewatch = Boolean(PlayerSettings.get('enableRewatchingInNextUp'));
+            if (nextItem && (allowRewatch || !nextItem.UserData?.Played)) {
                 this.upNextDialog.setNextItem(nextItem);
                 const secondsRemaining = Math.ceil(timeRemainingTicks / TICKS_PER_SECOND);
                 this.upNextDialog.updateCountdown(secondsRemaining);
                 this.toggleUpNext(true);
                 log.debug(`[UpNext] Showing dialog. ${secondsRemaining}s remaining.`);
             } else {
-                // Queue check passed but peekNext() returned null — don't spam
+                // Queue check passed but peekNext() returned null or a watched episode — don't spam
                 this._upNextShown = false;
             }
         }

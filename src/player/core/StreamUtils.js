@@ -181,9 +181,15 @@ export function isAudioTrackNativelyPlayable(track, mediaSource = null, backendT
 
     const passthroughForcedOnWebOS = isForcedTrueHdWebOS || isForcedDtsWebOS;
 
+    const isNativeWebOSEac3 =
+        isWebOSActive &&
+        (backendType === 'webos' || PlayerSettings.get('playerBackend') !== 'html5') &&
+        (codec === 'eac3' || codec === 'ec-3');
     const effectiveMaxChannels = (userAllowedChannels && userAllowedChannels > 0)
         ? userAllowedChannels
-        : (isAdvancedBackend || passthroughForcedOnWebOS ? 8 : caps?.maxAudioChannels);
+        : isNativeWebOSEac3
+          ? undefined
+          : (isAdvancedBackend || passthroughForcedOnWebOS ? 8 : caps?.maxAudioChannels);
 
     if (effectiveMaxChannels && typeof track.Channels === 'number' && track.Channels > effectiveMaxChannels) {
         return false;
@@ -316,6 +322,17 @@ export function isAudioTrackNativelyPlayable(track, mediaSource = null, backendT
     if (codec === 'opus') {
         const isTizenPlatform = typeof platformInfo !== 'undefined' && platformInfo.isTizen;
         if (backendType === 'tizen' || backendType === 'avplay' || isTizenPlatform) {
+            return caps?.opus !== false;
+        }
+        /*
+         * WebOSProfile advertises Opus in MP4, MKV, and WebM DirectPlayProfiles
+         * on webOS 4+ devices. Exempt webOS 4+ from the WebM/Ogg-only guard so
+         * Opus MKV/MP4 tracks do not falsely trigger a server remux upgrade.
+         */
+        const isWebOSPlatform =
+            backendType === 'webos' ||
+            (!backendType && typeof platformInfo !== 'undefined' && platformInfo.isWebOS);
+        if (isWebOSPlatform && (caps?.webosVersion ?? 4) >= 4) {
             return caps?.opus !== false;
         }
         if (container && container !== 'webm' && container !== 'ogg' && container !== 'opus') {
@@ -891,13 +908,12 @@ export function doesAudioTrackRequireDirectStream(mediaSource, audioStreamIndex,
         backendType === 'webos' ||
         (!backendType && typeof platformInfo !== 'undefined' && Boolean(platformInfo.isWebOS));
 
-    // With Force DTS on webOS, an unplayable default track (e.g. TrueHD) must not force a remux
-    // of a DTS track: the DTS bitstream is selected natively once the default is in place.
-    const targetCodec = (targetStream.Codec || '').toLowerCase();
-    const isForcedDtsTarget = isWebOSActive &&
-        (targetCodec.includes('dts') || targetCodec === 'dca') &&
-        PlayerSettings.get('enableDts') === 'enable';
-    if (physicalDefaultStream && !isForcedDtsTarget &&
+    // On non-webOS HTML5 backends without native track switching, an unplayable
+    // physical default track still requires server remuxing so the browser does
+    // not fail to open the default stream. On webOS, the hardware demuxer drops
+    // unplayable tracks from video.audioTracks and lets native selection pick any
+    // natively playable target (AC-3, E-AC-3, AAC, forced DTS, etc.) directly.
+    if (physicalDefaultStream && !isWebOSActive &&
         !isAudioTrackNativelyPlayable(physicalDefaultStream, mediaSource, backendType)) {
         return true;
     }

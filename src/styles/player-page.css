@@ -91,25 +91,6 @@ html[data-platform="webos"] .player-container {
     background: #000000 !important;
 }
 
-/* ==========================================================================
-   WebOS Hardware Video Overlay Punch-Through
-   ==========================================================================
-   On LG webOS, hardware-accelerated video decoding (including AV1 on Alpha 9
-   silicon such as the LG C2, as well as 4K HEVC and Dolby Vision) is rendered
-   directly onto the television's dedicated Video Display Controller (VDC)
-   hardware overlay surface.
-   
-   The native video overlay sits physically behind the Chromium graphics plane.
-   For the video bitstream to be visible through the webview, the active <video>
-   element layout quad must be completely transparent. If the <video> element
-   carries an opaque background (e.g. #000), Chromium's compositor paints an
-   opaque quad over the video rect, resulting in a black screen with audio.
-   ========================================================================== */
-html[data-platform="webos"] .player-container video {
-    background: transparent !important;
-    background-color: transparent !important;
-}
-
 .player-container video,
 .player-container movi-player,
 .player-container .movi-player-container,
@@ -678,13 +659,13 @@ html[data-light-music-player="true"] .audio-subtitle {
  * and text-shadow depth remain fully consistent with the primary subtitle.
  * ========================================================================== */
 .subtitle-overlay.secondary {
-    /* Clear bottom pin from base subtitle-overlay */
-    bottom: auto;
-    /* Baseline top offset for standard placement */
-    top: 10%;
-    /* Anchor scaling transitions to top center */
-    -webkit-transform-origin: top center;
-    transform-origin: top center;
+    /* Baseline bottom offset for standard placement (anchored from bottom) */
+    bottom: 80%;
+    /* Neutralize top constraint so cues expand upward without jumping */
+    top: auto;
+    /* Anchor scaling transitions to bottom center */
+    -webkit-transform-origin: bottom center;
+    transform-origin: bottom center;
 }
 
 /* ==========================================================================
@@ -715,11 +696,16 @@ html[data-light-music-player="true"] .audio-subtitle {
 }
 
 .subtitle-overlay.pos-top,
-.subtitle-overlay.secondary:not(.pos-bottom),
 .player-page .subtitle-overlay.pos-top,
 .player-container ~ .subtitle-overlay.pos-top {
     bottom: auto;
     top: 10%;
+    -webkit-transform-origin: top center;
+    transform-origin: top center;
+}
+
+.subtitle-overlay.secondary:not(.pos-bottom) {
+    /* Upper hemisphere origin for smooth downward dodging and scaling */
     -webkit-transform-origin: top center;
     transform-origin: top center;
 }

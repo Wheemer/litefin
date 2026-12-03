@@ -276,7 +276,7 @@ body.sidebar-mode-hidden .sidebar.has-focus {
     transform: translate3d(0, 0, 0);
 }
 
-/* Isolated :focus-within selector rule preventing Chromium <63 engines from dropping entire selector block */
+/* Isolate :focus-within so Chromium < 63 doesn't drop the entire rule block above */
 body.sidebar-mode-hidden .sidebar:focus-within {
     -webkit-transform: translate3d(0, 0, 0);
     transform: translate3d(0, 0, 0);

@@ -246,8 +246,8 @@ class PlayerPage extends Page {
                 <!-- Primary Top Subtitle Overlay (Top-positioned signs and cues) -->
                 <div id="subtitle-top-overlay" class="subtitle-overlay pos-top hidden"></div>
 
-                <!-- Secondary Subtitle Overlay (Top standard default) -->
-                <!-- Positioned via CSS .subtitle-overlay.secondary (top: 10%) -->
+                <!-- Secondary Subtitle Overlay (Top standard default, anchored from bottom) -->
+                <!-- Positioned via CSS .subtitle-overlay.secondary (bottom: 80%) -->
                 <!-- Styles are inherited from primary, only size/position are independent -->
                 <div id="secondary-subtitle-overlay" class="subtitle-overlay secondary pos-top hidden"></div>
 
@@ -1897,7 +1897,8 @@ class PlayerPage extends Page {
                 mediaSourceId: preSelectedMediaSourceId || mediaSource?.Id,
                 audioStreamIndex: savedAudioIndex,
                 subtitleStreamIndex: savedSubtitleIndex,
-                autoPlay: syncPlayManager.wantsAutoPlay()
+                autoPlay: syncPlayManager.wantsAutoPlay(),
+                playbackSpeed: this._getStartSpeed(item)
             };
 
             // ----------------------------------------------------------------
@@ -1929,7 +1930,8 @@ class PlayerPage extends Page {
                         mediaSourceId: mediaSource?.Id,
                         audioStreamIndex: savedAudioIndex,
                         subtitleStreamIndex: savedSubtitleIndex,
-                        autoPlay: syncPlayManager.wantsAutoPlay()
+                        autoPlay: syncPlayManager.wantsAutoPlay(),
+                        playbackSpeed: this._getStartSpeed(item)
                     })) === false;
             } else {
                 /*
@@ -2447,6 +2449,19 @@ class PlayerPage extends Page {
     }
 
     /**
+     * Speed to start an item at: the remembered speed when the setting covers it
+     * and this backend can play it, otherwise 1x. SyncPlay groups always start at 1x.
+     * @param {Object} item - Jellyfin item about to play
+     * @returns {number}
+     */
+    _getStartSpeed(item) {
+        if (syncPlayManager.isEnabled) return 1;
+        const speed = PlayerSettings.getRememberedSpeed(item, api.userId);
+        if (speed !== 1 && this._player?.isPlaybackSpeedSupported?.(speed) === false) return 1;
+        return speed;
+    }
+
+    /**
      * Check if running on Tizen platform
      */
     _isTizen() {
@@ -2553,7 +2568,7 @@ class PlayerPage extends Page {
         this._pauseReportTimer = setInterval(() => {
             if (this._isPaused && this._hasReportedStart && !this._isExiting) {
                 log.info('[Pause Heartbeat] Reporting progress while paused to preserve transcode session');
-                this._reportPlaybackProgress('pause');
+                this._reportPlaybackProgress('pause_heartbeat');
             }
         }, 10000);
     }
@@ -4392,7 +4407,7 @@ class PlayerPage extends Page {
         try {
             const mediaSource = this._player.getCurrentMediaSource();
             const playerState = this._getPlayerState(manualPositionTicks);
-            const isPaused = eventName === 'pause';
+            const isPaused = this._isPaused;
 
             const playSessionId = mediaSource?.PlaySessionId || mediaSource?.LiveStreamId;
 
@@ -4406,17 +4421,18 @@ class PlayerPage extends Page {
                     playQueue.stampPlaylistItemId(this._item),
                 ...playerState,
                 IsPaused: isPaused,
-                EventName: eventName
+                EventName: eventName === 'pause_heartbeat' ? 'timeupdate' : eventName
             };
 
             // ================================================================
             // OPTIMIZED PROGRESS PAYLOAD:
             // Only attach NowPlayingQueue on explicit state transitions (e.g. pause,
-            // unpause, track change), NOT on every routine 10-second timeupdate.
-            // This cuts megabytes of unnecessary JSON payload serialization and
-            // prevents bandwidth / connection congestion during active video playback.
+            // unpause, track change), NOT on routine 10-second timeupdate or
+            // pause heartbeat intervals. This cuts megabytes of unnecessary JSON
+            // payload serialization and prevents connection congestion during
+            // playback and extended pauses.
             // ================================================================
-            if (eventName !== 'timeupdate') {
+            if (eventName !== 'timeupdate' && eventName !== 'pause_heartbeat') {
                 info.NowPlayingQueue = this._buildNowPlayingQueue();
                 log.info(`Reporting ${eventName}, IsPaused:`, isPaused);
             }

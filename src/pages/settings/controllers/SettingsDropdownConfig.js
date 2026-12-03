@@ -77,6 +77,7 @@ export function getSettingsDropdownMap() {
         'audio-fallback-lang-3-select': { key: 'pref:audioLangFallback3', type: 'local' },
         'subtitle-lang-select': { key: 'pref:subtitleLang', type: 'local' },
         'skip-forward-select': { key: 'skipForwardLength', type: 'player' },
+        'remember-playback-speed-select': { key: 'rememberPlaybackSpeed', type: 'player' },
         'skip-back-select': { key: 'skipBackLength', type: 'player' },
         'resume-rewind-select': { key: 'resumeRewindLength', type: 'player' },
 
@@ -85,6 +86,8 @@ export function getSettingsDropdownMap() {
         'subtitle-burn-in-select': { key: 'subtitleBurnIn', type: 'player' },
         'pgs-playback-mode-select': { key: 'pgsPlaybackMode', type: 'player' },
         'subtitle-size-select': { key: 'subtitleSize', type: 'player' },
+        // Secondary subtitle text size preset (independent from primary size)
+        'secondary-subtitle-size-select': { key: 'secondarySubtitleSize', type: 'player' },
         'subtitle-weight-select': { key: 'subtitleWeight', type: 'player' },
         'subtitle-font-select': { key: 'subtitleFont', type: 'player' },
         'subtitle-font-ass-select': { key: 'subtitleFontAss', type: 'player' },
