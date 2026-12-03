@@ -38,7 +38,7 @@ function createSubtitleManager(options = {}, settingsMock = {}, fetchMock) {
             get: (key) => (key in settings ? settings[key] : 'auto'),
             set: (key, val) => { settings[key] = val; }
         },
-        DeliveryMethod: { NONE: 'none', EXTERNAL_TEXT: 'external_text' },
+        DeliveryMethod: { NONE: 'none', EXTERNAL_TEXT: 'external_text', EMBEDDED_NATIVE: 'embedded_native' },
         SubtitleParser,
         MediaHelper: { getSubtitleUrl: () => '/subtitle.vtt' },
         customHeaders: { getHeadersForUrl: () => ({}) },
@@ -49,6 +49,46 @@ function createSubtitleManager(options = {}, settingsMock = {}, fetchMock) {
     const SubtitleManagerClass = vm.runInContext(subManagerSource + '\nSubtitleManager;', context);
     return new SubtitleManagerClass(options);
 }
+
+test('Android direct play renders the selected embedded text without a Jellyfin subtitle request', async () => {
+    const cues = [];
+    const selections = [];
+    const manager = createSubtitleManager({ onPrimaryCue: cue => cues.push(cue.text) }, {}, () => {
+        assert.fail('native text should not request subtitle extraction');
+    });
+    const track = { Type: 'Subtitle', Index: 4, Codec: 'subrip', Language: 'eng' };
+    manager.setMediaContext({
+        itemId: 'item', mediaSourceId: 'source', backendType: 'exoplayer', playMethod: 'DirectPlay',
+        mediaStreams: [track],
+        selectNativeText: async value => {
+            selections.push(value);
+            return Boolean(value);
+        }
+    });
+    assert.equal(await manager.setPrimaryTrack(4), 'embedded_native');
+    manager.handleEmbeddedSubtitleEvent({ text: 'Embedded dialogue' });
+    assert.equal(cues.at(-1), 'Embedded dialogue');
+    assert.equal(selections[0], track);
+    await manager.setPrimaryTrack(-1);
+    assert.equal(selections.at(-1), null);
+    assert.equal(cues.at(-1), '');
+});
+
+test('Android falls back to Jellyfin when a native match is unavailable', async () => {
+    let requests = 0;
+    const manager = createSubtitleManager({}, {}, async () => {
+        requests++;
+        return { ok: true, text: async () => 'WEBVTT\n\n00:00:01.000 --> 00:00:03.000\nFallback caption\n' };
+    });
+    const track = { Type: 'Subtitle', Index: 4, Codec: 'subrip' };
+    manager.setMediaContext({
+        itemId: 'item', mediaSourceId: 'source', backendType: 'exoplayer', playMethod: 'DirectPlay',
+        mediaStreams: [track], selectNativeText: async () => false
+    });
+    assert.equal(await manager.setPrimaryTrack(4), 'external_text');
+    assert.equal(requests, 1);
+    assert.equal(manager._primaryCues[0].text, 'Fallback caption');
+});
 
 test('a delayed response cannot overwrite cues after reselecting the same track', async () => {
     const pending = [];

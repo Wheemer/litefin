@@ -9,6 +9,10 @@ on:
         description: Publish the release (off builds and verifies only)
         type: boolean
         default: false
+      development_candidate:
+        description: Build and sign this exact ref for device testing without publishing
+        type: boolean
+        default: false
       retarget_existing_tag:
         description: Allow retargeting an unpublished tag on this fork
         type: boolean
@@ -41,7 +45,7 @@ jobs:
     steps:
       - uses: actions/checkout@v7.0.1
         with:
-          ref: development
+          ref: ${{ inputs.development_candidate && github.sha || 'development' }}
           fetch-depth: 0
           persist-credentials: false
       - name: Merge the latest stable upstream tag
@@ -51,8 +55,27 @@ jobs:
           EVENT: ${{ github.event_name }}
           REPLACE_RELEASE: ${{ github.event_name == 'workflow_dispatch' && inputs.publish && inputs.replace_release }}
           PREVIEW_TAG: ${{ inputs.prerelease_tag }}
+          DEVELOPMENT_CANDIDATE: ${{ inputs.development_candidate }}
+          PUBLISH_REQUESTED: ${{ inputs.publish }}
         run: |
           set -euo pipefail
+          if [[ "$DEVELOPMENT_CANDIDATE" == true ]]; then
+            [[ "$PUBLISH_REQUESTED" != true && -z "$PREVIEW_TAG" ]]
+            version=$(jq -r .version package.json)
+            [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]
+            sha=$(git rev-parse HEAD)
+            git branch fork-release-candidate "$sha"
+            git bundle create "$RUNNER_TEMP/candidate.bundle" fork-release-candidate
+            {
+              echo "tag=v$version"
+              echo "base=$sha"
+              echo "commit=$sha"
+              echo "branch_commit=$sha"
+              # Keep the next stable build eligible for an in-place upgrade.
+              echo "version_code=2010000"
+            } >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
           upstream=$(gh api repos/MoazSalem/litefin/releases/latest --jq .tag_name)
           [[ "$upstream" =~ ^v[0-9]{1,6}\.[0-9]{1,6}\.[0-9]{1,6}$ ]]
           if [[ "$EVENT" == schedule && "$upstream" == v2.10.0 ]]; then exit 0; fi
@@ -198,8 +221,15 @@ jobs:
           tool="$ANDROID_HOME/build-tools/36.0.0/apksigner"
           "$tool" sign --ks "$key" --ks-key-alias litefin --ks-pass env:STORE_PASSWORD --out Litefin-Android-universal.apk unsigned.apk
           "$tool" verify --verbose Litefin-Android-universal.apk
+      - uses: actions/upload-artifact@v7.0.2
+        if: inputs.development_candidate
+        with:
+          name: signed-development-universal
+          path: Litefin-Android-universal.apk
+          if-no-files-found: error
+          retention-days: 7
       - name: Push the tested merge and publish the release
-        if: github.event_name == 'schedule' || inputs.publish
+        if: '!inputs.development_candidate && (github.event_name == ''schedule'' || inputs.publish)'
         env:
           GH_TOKEN: ${{ github.token }}
           RETARGET_TAG: ${{ github.event_name == 'workflow_dispatch' && inputs.retarget_existing_tag }}

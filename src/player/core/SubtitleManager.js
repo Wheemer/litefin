@@ -216,6 +216,7 @@ export default class SubtitleManager {
         // high-fidelity ASS subtitle styling via LibassWasmRenderer and FontLoader.
         this._mediaAttachments = context.mediaAttachments || [];
         this._backendType = context.backendType;
+        this._selectNativeText = context.selectNativeText;
         // Verify that videoElement is a genuine HTMLVideoElement.
         // Proxy elements (like ExoVideoPlayer's surface placeholder <div>) must not
         // be passed to subtitle engines expecting real HTML5 media playback events.
@@ -263,9 +264,15 @@ export default class SubtitleManager {
     // Primary Subtitle
     // ========================================================================
 
+    canTryNativeText(streamIndex) {
+        const track = this._findSubtitleTrack(streamIndex);
+        return this._backendType === 'exoplayer' && this._playMethod === 'DirectPlay' &&
+            Boolean(this._selectNativeText && track && !track.IsExternal && !track.IsExternalUrl &&
+                ['subrip', 'srt', 'webvtt', 'vtt', 'mov_text'].includes(track.Codec?.toLowerCase()));
+    }
+
     /**
-     * Set the primary subtitle track. Determines the best delivery method
-     * and sets up rendering accordingly.
+     * Set the primary subtitle track and configure its renderer.
      *
      * @param {number} streamIndex - Jellyfin subtitle stream index (-1 to disable)
      * @returns {Promise<string>} The delivery method chosen
@@ -273,6 +280,11 @@ export default class SubtitleManager {
     async setPrimaryTrack(streamIndex) {
         // Clear any existing primary subtitle
         this._clearPrimary();
+        const nativeLoad = {};
+        this._nativePrimaryLoad = nativeLoad;
+        if (!this.canTryNativeText(streamIndex)) {
+            this._selectNativeText?.(null);
+        }
 
         // =====================================================================
         // Burn-in guard: only suppress client rendering when the user has chosen
@@ -286,6 +298,7 @@ export default class SubtitleManager {
         // =====================================================================
         const burnIn = PlayerSettings.get('subtitleBurnIn');
         if (burnIn === 'all') {
+            this._selectNativeText?.(null);
             log.info(`Primary subtitle suppressed — server burn-in is active (mode: ${burnIn})`);
             this._onDeliveryChange({ primary: DeliveryMethod.NONE });
             return DeliveryMethod.NONE;
@@ -306,6 +319,16 @@ export default class SubtitleManager {
         }
 
         this._primaryTrack = track;
+
+        if (this.canTryNativeText(streamIndex)) {
+            this._primaryDelivery = DeliveryMethod.EMBEDDED_NATIVE;
+            const selected = await this._selectNativeText(track);
+            if (this._nativePrimaryLoad !== nativeLoad) return DeliveryMethod.NONE;
+            if (selected) {
+                this._onDeliveryChange({ primary: DeliveryMethod.EMBEDDED_NATIVE, track });
+                return DeliveryMethod.EMBEDDED_NATIVE;
+            }
+        }
 
         // Determine how to deliver this subtitle
         const delivery = this._determineDeliveryMethod(track);
@@ -1675,6 +1698,7 @@ export default class SubtitleManager {
      * @private
      */
     _clearPrimary() {
+        this._nativePrimaryLoad = null;
         const wasActive = this._primaryTrack !== null;
 
         this._primaryTrack = null;
