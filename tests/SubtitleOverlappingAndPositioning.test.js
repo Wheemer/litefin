@@ -26,7 +26,7 @@ const subManagerSource = readFileSync(new URL('../src/player/core/SubtitleManage
     .replace(/^export .*;\n?/gm, '')
     .replace(/^export default .*;\n?/gm, '');
 
-function createSubtitleManager(options = {}, settingsMock = {}) {
+function createSubtitleManager(options = {}, settingsMock = {}, fetchMock) {
     const settings = {
         subtitleOverlappingCues: true,
         ...settingsMock
@@ -40,12 +40,34 @@ function createSubtitleManager(options = {}, settingsMock = {}) {
         },
         DeliveryMethod: { NONE: 'none', EXTERNAL_TEXT: 'external_text' },
         SubtitleParser,
+        MediaHelper: { getSubtitleUrl: () => '/subtitle.vtt' },
+        customHeaders: { getHeadersForUrl: () => ({}) },
+        fetch: fetchMock,
         Math
     });
 
     const SubtitleManagerClass = vm.runInContext(subManagerSource + '\nSubtitleManager;', context);
     return new SubtitleManagerClass(options);
 }
+
+test('a delayed response cannot overwrite cues after reselecting the same track', async () => {
+    const pending = [];
+    const manager = createSubtitleManager({}, {}, () => new Promise(resolve => pending.push(resolve)));
+    const track = { Index: 4, Codec: 'subrip' };
+    manager._itemId = 'item';
+    manager._mediaSourceId = 'source';
+    manager._primaryTrack = track;
+    const earlier = manager._fetchAndParseCues(track, 'primary');
+    manager._clearPrimary();
+    manager._primaryTrack = track;
+    const latest = manager._fetchAndParseCues(track, 'primary');
+    const response = text => ({ ok: true, text: async () => `WEBVTT\n\n00:00:01.000 --> 00:00:03.000\n${text}\n` });
+    pending[1](response('Current caption'));
+    await latest;
+    pending[0](response('Obsolete caption'));
+    await earlier;
+    assert.equal(manager._primaryCues[0].text, 'Current caption');
+});
 
 /**
  * ============================================================================

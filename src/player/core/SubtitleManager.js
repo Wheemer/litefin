@@ -1390,6 +1390,12 @@ export default class SubtitleManager {
             return;
         }
 
+        const loadKey = slot === 'primary' ? '_primaryTextLoad' : '_secondaryTextLoad';
+        const load = {};
+        this[loadKey] = load;
+        const isCurrent = () => !this._isDestroyed && this[loadKey] === load &&
+            (slot === 'primary' ? this._primaryTrack : this._secondaryTrack) === track;
+
         try {
             // Build the subtitle URL — Jellyfin converts to VTT on the fly
             const url = MediaHelper.getSubtitleUrl(
@@ -1401,7 +1407,6 @@ export default class SubtitleManager {
                 'vtt'  // Request VTT format; server transcodes from any source format
             );
 
-            log.debug(`Fetching ${slot} subtitle (${track.Codec}): ${url}`);
 
             // ================================================================
             // Fetch the subtitle VTT text from server asynchronously
@@ -1418,24 +1423,14 @@ export default class SubtitleManager {
             // this slot has been changed during the fetch, abort immediately.
             // This prevents out-of-order responses from overwriting the correct cues.
             // ================================================================
-            if (this._isDestroyed) return;
-            if (slot === 'primary' && this._primaryTrack !== track) {
-                log.info(`[SubtitleManager] Aborting cue parse for ${slot}: track has changed`);
-                return;
-            }
-            if (slot === 'secondary' && this._secondaryTrack !== track) {
-                log.info(`[SubtitleManager] Aborting cue parse for ${slot}: track has changed`);
-                return;
-            }
+            if (!isCurrent()) return;
 
             const cues = SubtitleParser.parse(text);
 
             // ================================================================
             // Re-verify track validity after the CPU-heavy parsing step
             // ================================================================
-            if (this._isDestroyed) return;
-            if (slot === 'primary' && this._primaryTrack !== track) return;
-            if (slot === 'secondary' && this._secondaryTrack !== track) return;
+            if (!isCurrent()) return;
 
             // Store parsed cues in the correct slot and compute maximum cue duration
             // for fast O(1)/O(log N) overlapping interval searches during playback
@@ -1459,8 +1454,7 @@ export default class SubtitleManager {
             // Only log and clear if the track is still current for this slot.
             // If the track changed, we don't care about errors from the stale request.
             // ================================================================
-            const isCurrent = slot === 'primary' ? (this._primaryTrack === track) : (this._secondaryTrack === track);
-            if (!this._isDestroyed && isCurrent) {
+            if (isCurrent()) {
                 log.error(`Failed to fetch/parse ${slot} subtitle:`, err ? (err.name + ': ' + err.message + '\n' + err.stack) : err);
 
                 // Clear cues on failure
