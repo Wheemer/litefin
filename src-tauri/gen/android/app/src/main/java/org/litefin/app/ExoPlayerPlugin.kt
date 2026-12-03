@@ -966,7 +966,7 @@ class ExoPlayerPlugin(private val activity: Activity) : Plugin(activity) {
 
   private fun languageCode(value: String): String {
     val locale = Locale.forLanguageTag(value.replace('_', '-'))
-    return runCatching { locale.isO3Language }.getOrDefault(locale.language)
+    return runCatching { locale.getISO3Language() }.getOrDefault(locale.language)
       .ifEmpty { "und" }
   }
 
